@@ -34,12 +34,14 @@ class PackageTests(unittest.TestCase):
             root = Path(directory)
             source = root / "skill"
             shutil.copytree(ROOT / "skills/commit-reviewer", source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            output = package.build(source=source, output_dir=root / "dist", tag="v0.1.0")
+            version = (source / "VERSION").read_text(encoding="ascii").strip()
+            output = package.build(source=source, output_dir=root / "dist", tag=f"v{version}")
+            self.assertEqual(f"commit-reviewer-{version}.zip", output.name)
             first = output.read_bytes()
             with ZipFile(output) as archive:
                 expected = {"commit-reviewer/" + path.relative_to(source).as_posix() for path in source.rglob("*") if path.is_file()}
                 self.assertEqual(expected, set(archive.namelist()))
-                self.assertEqual(b"0.1.0\n", archive.read("commit-reviewer/VERSION"))
+                self.assertEqual(f"{version}\n".encode("ascii"), archive.read("commit-reviewer/VERSION"))
             for path in source.rglob("*"):
                 if path.is_file():
                     path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
@@ -48,10 +50,11 @@ class PackageTests(unittest.TestCase):
 
     def test_tag_mismatch_and_invalid_versions_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, "tag"):
-                package.build(tag="v0.2.0", output_dir=directory)
             source = Path(directory) / "skill"
             source.mkdir()
+            (source / "VERSION").write_text("1.2.3", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "tag"):
+                package.build(source=source, tag="v1.2.4", output_dir=directory)
             for version in ("01.0.0", "0.1.0-beta.1", "broken"):
                 (source / "VERSION").write_text(version)
                 with self.assertRaisesRegex(ValueError, "VERSION"):
