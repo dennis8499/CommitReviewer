@@ -1,75 +1,65 @@
 ---
 name: commit-reviewer
-description: 協助撰寫與核對已暫存的 Commit 訊息，或檢查 GitLab 發 MR 前的主線同步、線性歷史、Issue 編號與他人異動；產生含完整 Commit hash 的繁中報告。完整程式碼合併審查與上版檢查另循其流程。
+description: 為已暫存變更草擬或核對 Commit 訊息，或在發 GitLab MR 前檢查目標同步、線性歷史、Issue 引用與他人異動，交付列有完整 SHA 的繁中報告。
 ---
 
 # Commit Reviewer
 
-對單一 Repo 提供 Commit 準備與 MR 前檢查。helper 收集固定 Git 事實，agent 閱讀差異、撰寫摘要與訊息。helper 成功不代表已理解變更或已符合 MR 條件。
+選定一個 Repo，使用者未指定時取目前 Git Repo。多 Repo 且入口有歧義時先補齊。這項工作收集 Git 事實、閱讀差異並交付本機報告，Stage、Commit、Rebase、Push 和建立 MR 由開發者執行。
 
-## 共同規則
+## 1. 依交付物選快照
 
-- 只執行檢查、精確 Fetch 及建立本機證據／報告。Commit、Stage、Rebase、Push 與建立 MR 由開發者執行；修正建議呈現為可供開發者採用的指令。
-- 使用 helper 固定的 SHA、差異及作者資料。現有 Commit 的 hash 必須來自 Git；草稿標示「尚未提交」，沒有新 hash。
-- 他人行內容以**比較前版本**的歷史最後修改者判斷，與其他作者 Commit 分開列出；歷史作者不等於程式碼所有權。以 email、`.mailmap` 與明示別名辨識本人，不以 committer 或姓名代替 author。
-- 每項他人異動需要真實開發者確認。沿用版本與項目均相同的既有明確確認，只詢問尚未確認的項目；agent 不代填人工核准。未確認仍可交付待確認報告。
-- 資料缺口、網路失敗及版本變動保持未確認，不以舊遠端 ref 代替最新主線。程式碼及暫存區保持原樣，報告不自動加入版控。
+| 使用者要做的事 | 模式及證據 |
+| --- | --- |
+| 寫或核對 Commit 訊息 | `commit`。只讀已暫存差異，全程離線。沒有 staged 變更時，請開發者選定提交範圍。草稿標示「尚未提交」。 |
+| 發 MR 前核對同步、線性歷史、Issue 與他人異動 | `mr`。固定已提交 HEAD 與所選遠端的目標分支。目標未指定時取遠端預設分支，多遠端時先選定。精確 Fetch 失敗或無法確認目標版本時保留缺口。 |
+| 同時要求兩項 | 各建一份快照。MR 的 Commit 證據只取已提交歷史。 |
 
-## 1. 選定 Repo 與模式
+先讀適用的 `AGENTS.md` 與專案提交規範或 commitlint。無明確規範才參考最近 20 筆訊息。本人 email、目標或草稿所需 Issue 仍缺少時，只補問缺的資料。
 
-使用者提供 Repo 時解析該 Repo；否則使用當前 Git Repo。多 Repo 工作區沒有明確入口時，先詢問受檢 Repo。
-
-- 「幫我寫 Commit／核對提交訊息」使用 `commit`：只涵蓋已暫存差異。
-- 「能否發 MR／檢查 Rebase／準備 MR 報告」使用 `mr`：只涵蓋已提交 HEAD。
-- 兩項都要求時各建立獨立快照，不能把尚未提交的內容寫入 MR Commit 證據。
-
-先讀適用的 `AGENTS.md`、專案提交規範／commitlint 設定；無明確規範才參考最近 20 筆訊息。只在遠端有歧義、目標不明、本人 email 缺少或 Issue 不明且需要寫草稿時補問。MR 目標採使用者明確指定，否則由選定遠端的預設分支決定；多遠端須指定 `--remote`。
-
-命令與分析欄位見 [CLI 與人工確認](references/workflow.md)。證據目錄用每次新建的路徑，優先放在受檢 Repo 外、工作區內的 `.commit-reviewer-runtime/`。
-
-## 2. 固定證據與閱讀差異
+## 2. inspect 固定版本並讀取完整差異
 
 ~~~powershell
 python -X utf8 -B "<skill-dir>/scripts/commit_review.py" inspect --repo "<repo>" --mode commit --issue "#123" --output-dir "<workspace>/.commit-reviewer-runtime/<unique>"
-python -X utf8 -B "<skill-dir>/scripts/commit_review.py" inspect --repo "<repo>" --mode mr --remote "origin" --target "main" --output-dir "<workspace>/.commit-reviewer-runtime/<unique>"
+python -X utf8 -B "<skill-dir>/scripts/commit_review.py" inspect --repo "<repo>" --mode mr --remote origin --target main --output-dir "<workspace>/.commit-reviewer-runtime/<unique>"
 ~~~
 
-按實際模式執行其中一條。MR 的 `--remote`、`--target` 在可唯一判斷時可省略；`--target` 是遠端分支名稱，不含 `origin/` 前綴。本人多個 email 可重複提供 `--self-email`，不更改 Git 設定。
+每個模式使用新目錄，優先放在工作區內、受檢 Repo 外。`--target` 使用遠端分支短名。身分別名及完整 [CLI 欄位](references/workflow.md)依實際需要選用。
 
-保存回傳的 `snapshot`、`analysis`、`patch` 路徑與 snapshot_id。閱讀完整 `snapshot.json`、`changes.patch` 及理解差異所需的專案規範／背景。大型差異分段續讀，不以摘要或檔名代替實際差異。
+保存回傳的 snapshot、analysis、patch 路徑與 `snapshot_id`。讀完 `snapshot.json` 和完整 `changes.patch`，大型差異分段續讀。MR 逐項核對目前分支、最新目標為 HEAD 祖先、線性歷史、新增 Commit 與檔案差異、每筆 Commit 的有效 Issue 引用。
 
-- Commit 模式沒有已暫存變更時，提示開發者先選定提交範圍；不自行 Stage，也不把未暫存內容混入草稿。
-- MR 模式以精確 Fetch 的最新目標 SHA 檢查：目前不在主線／目標分支、目標為 HEAD 祖先、本次範圍無 Merge Commit、具有新增 Commit 與檔案差異、每筆 Commit 含 Issue 引用。
-- 修改／刪除行的作者證據錨定比較前的檔案及行號。二進位、非完整文字、shallow 歷史或其他缺口照實保留；純改名不誤稱修改原有行。
+## 3. 撰寫草稿，核對他人異動
 
-## 3. 撰寫草稿與人工核對
+以 UTF-8 編輯回傳的 `analysis.json`，回讀摘要與草稿，確認繁中內容可辨識。摘要須有本次差異支持，讀完固定差異並核對後才設 `diff_reviewed: true`。專案提交規範的違反或無法確認事項，連同出處記入 `project_findings` 的 fail 或 unknown。
 
-只編輯回傳的 `analysis.json`，維持 snapshot_id；不可改寫 snapshot／patch 讓檢查通過。
-
-寫出差異支持的繁中 `summary`。讀完必要差異、核對摘要與草稿確實符合本次範圍後，才設 `diff_reviewed: true`；這表示提交內容核對，不宣稱完成完整 Code Review。
-
-專案明確提交規範有違反或無法確認時，在 `project_findings` 記錄規範來源、具體發現及 fail／unknown；不得只寫在摘要而讓報告判定符合。
-
-Commit 草稿優先遵循專案明確規範，否則使用 Conventional Commits：
+**Commit 草稿。** 先遵守專案格式，否則採 Conventional Commits。Issue 用使用者明示的 `#123` 或 `group/project#123`，可多筆。預設用 `Refs:`，明確要求自動關卡才用 `Closes`。例如只有登入修正已暫存，文件修改仍在工作樹，草稿可寫成：
 
 ~~~text
-feat(login): 新增雙因素驗證
+fix(login): 修正過期憑證的提示
 
 Refs: #123
 ~~~
 
-依實際變更選類型與摘要，scope／body 按需要提供；動機只寫使用者或證據已支持的內容。Issue 採使用者指定的 `#123` 或 `group/project#123`，可多筆；不從分支名稱自行確定卡號。`Refs:` 是預設關聯方式，只有使用者要求自動關卡才建議 `Closes`。Conventional Commits 是草稿預設；既有 Commit 的共同硬性訊息要求只有有效 Issue 引用及專案明確規範。
+**人工確認。** 將其他作者的 Commit 與修改／刪除行分開。行作者取比較前版本的最後修改者，以 author email、`.mailmap` 和明示別名辨識本人。純改名、二進位與淺層歷史依固定證據列出處置或缺口。逐項列 `manual_items` 的 ID、作者、行段或 Commit 及完整實際 SHA。只將開發者明確確認的項目、確認人及理由寫入 `confirmations`。另建快照時，依[確認沿用條件](references/workflow.md#verify-與-report)核對 Repo、分支、各 SHA、身分、暫存摘要及 item ID。
 
-逐筆呈現 `manual_items` 的 ID、作者、檔案行段／Commit 與完整 hash。收到開發者明確確認後，在 confirmations 記錄該項 ID、確認人及理由。analysis 綁定本次 snapshot_id。另建快照時，只有 Repo、HEAD／目標／共同祖先 SHA、身分、Commit 模式的暫存摘要與項目 ID 全部相同，才可沿用原本明確確認；任何版本條件變動均重新核對。
+若精確 Fetch 失敗而 remote 是可直接讀取的本機 Git Repo，保留正式同步缺口。直接核對該 remote 的目標 ref、候選 HEAD、祖先、合併提交與相關行作者時，將查到的完整 SHA、待使用者確認事項及證據範圍寫入 `analysis.json` 的 `summary`。正式同步恢復後重新 inspect。
 
-## 4. 重查並交付報告
+## 4. report 重查並交付
 
 ~~~powershell
 python -X utf8 -B "<skill-dir>/scripts/commit_review.py" report --snapshot "<snapshot.json>" --analysis "<analysis.json>"
+$reportExit = $LASTEXITCODE
+Write-Output "report_exit=$reportExit"
 ~~~
 
-helper 發布前重查 HEAD、目前分支、Commit 模式的暫存區，以及 MR 模式的遠端目標 SHA。版本變動時交付需重新檢查的報告，不能宣稱符合。產生檔案依 [報告模板](assets/mr-report.md)，位於受檢 Repo 的 `review-reports/`，內容包含實際完整 hash 與人工核對欄位。
+一次性 `powershell -Command` 或 `pwsh -Command` 的最後一行用 `exit $reportExit`，讓呼叫端收到原生結束碼。發布後用 UTF-8 回讀收據指向的 Markdown，核對摘要、完整 SHA、人工待確認事項與繁中內容。要補正文，更新分析並重產報告。
 
-`inspect` exit 0 只表示已保存資料；`report` exit 0 表示本次條件符合，exit 3 表示報告已產生但仍不符合／待確認／資料不足，exit 2 是錯誤。不可把 exit 3 當作命令失敗而反覆重跑。
+發布前重查 HEAD、分支及對應模式的暫存區或遠端目標 SHA。版本變動時交付需重新檢查的結果。`inspect` exit 0 表示已存證，報告結論以 `report` 為準。
 
-回覆報告連結、主要不符合條件與待人工核對事項。結論只適用報告固定版本與本技能條件；GitLab CI、權限、核准與 Issue 存在性沿用既有流程。手動勾選 Markdown 不會重算結果，需以同一分析紀錄重新產生報告。
+| report 結束碼 | 交付 |
+| --- | --- |
+| 0 | 條件符合，提供本機報告連結與固定版本。 |
+| 3 | 報告已保存。依實際狀態列出不符合、資料缺口或待人工確認。收到同一版本的確認後，更新分析並重新產生報告。 |
+| 2 | 說明阻擋產生報告的錯誤。 |
+
+依[報告模板](assets/mr-report.md)在受檢 Repo 的 `review-reports/` 交付繁中報告。判斷僅適用本次固定版本；實際 GitLab CI、權限、核准及 Issue 存在性由既有流程核對。
