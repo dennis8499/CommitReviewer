@@ -68,6 +68,9 @@ class Git:
         except UnicodeDecodeError as exc:
             raise GitError("Git 輸出不是可完整解碼的 UTF-8；無法完整核對。") from exc
 
+    def diff(self, *args, **kwargs):
+        return self.run("diff", "--no-ext-diff", "--no-textconv", *args, **kwargs)
+
     def head(self):
         result = self.run("rev-parse", "--verify", "HEAD^{commit}", allowed=(0, 1, 128))
         return result.stdout.decode("ascii").strip() if result.returncode == 0 else None
@@ -182,8 +185,7 @@ def changed_ranges(git, file):
         raise GitError(f"{file['path']} 的既有文字無法完整解碼。") from exc
     if not new.strip("0"):
         return [(1, len(old_text.splitlines()))] if old_text else []
-    patch = git.run("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0",
-                    old, new, "--").stdout
+    patch = git.diff("--no-color", "-U0", old, new, "--").stdout
     if b"Binary files " in patch:
         raise GitError(f"{file['path']} 的二進位變更無法判定行作者。")
     return [(int(m[0]), int(m[1] or b"1"))
@@ -289,7 +291,7 @@ def inspect(repo, mode, *, remote=None, target=None, self_emails=(), requested_i
     if git.run("ls-files", "--unmerged", "-z").stdout:
         check(facts, "unmerged_index", "fail", "暫存區仍有未解決的衝突。")
         gap(facts, "衝突內容無法完整核對。")
-    if git.run("diff", "--quiet", "--no-ext-diff", "--no-textconv", allowed=(0, 1)).returncode:
+    if git.diff("--quiet", allowed=(0, 1)).returncode:
         facts["notices"].append("工作目錄尚有未暫存變更；不包含在本次提交範圍。")
     if git.run("ls-files", "--others", "--exclude-standard", "-z").stdout:
         facts["notices"].append("存在未追蹤檔案；不包含在本次提交範圍。")
@@ -350,11 +352,9 @@ def inspect(repo, mode, *, remote=None, target=None, self_emails=(), requested_i
             gap(facts, str(exc))
     if diff_args is not None:
         try:
-            raw = git.run("diff", "--raw", "-z", "--no-abbrev", "--full-index", "-M",
-                          "--no-ext-diff", "--no-textconv", *diff_args, "--").stdout
+            raw = git.diff("--raw", "-z", "--no-abbrev", "--full-index", "-M", *diff_args, "--").stdout
             facts["files"] = raw_files(raw)
-            patch = git.run("diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                            "--full-index", "-M", *diff_args, "--").stdout
+            patch = git.diff("--no-color", "--full-index", "-M", *diff_args, "--").stdout
             patch.decode("utf-8")
             check(facts, "has_changes", "pass" if facts["files"] else "fail",
                   f"本次包含 {len(facts['files'])} 個檔案差異。" if facts["files"] else
@@ -364,8 +364,7 @@ def inspect(repo, mode, *, remote=None, target=None, self_emails=(), requested_i
             gap(facts, safe_error(str(exc)))
     if mode == "mr":
         # This notice is informational: MR scope is committed HEAD only.
-        if git.run("diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv",
-                   allowed=(0, 1)).returncode:
+        if git.diff("--cached", "--quiet", allowed=(0, 1)).returncode:
             facts["notices"].append("暫存區另有尚未提交的內容；MR 報告只涵蓋已提交 HEAD。")
     if git.head() != facts["head_sha"] or git.branch() != facts["branch"]:
         gap(facts, "擷取期間 HEAD 或目前分支已變動；請重新檢查。")
