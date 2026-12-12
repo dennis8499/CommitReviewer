@@ -15,13 +15,13 @@ python -X utf8 -B <skill-dir>/scripts/commit_review.py inspect
 - 一次一個 Repo／模式。`--target` 例如 `main`、`master`、`release/1.0`，不是本機 ref 或 `origin/main`。
 - MR 模式只有一個遠端時自動選定；多個／沒有遠端時記錄缺口，補齊後另建快照。沒有 target 時向所選遠端查詢預設分支。Commit 模式完全不連網，remote／target 不適用。
 - MR 只 Fetch `refs/heads/<target>` 至對應遠端追蹤 ref，停用 tag、submodule、額外 ref mapping、FETCH_HEAD 寫入與自動維護。Fetch 後再查遠端 tip；失敗不能套用既有 tracking ref。
-- 本人 email 來自 `GIT_AUTHOR_EMAIL` 或 Repo 有效 `user.email`；附加別名用重複的 `--self-email`。Git 的 `.mailmap` 會套用於本人與歷史作者；只比 email，不以姓名推定同一人。
+- 本人 email 來自 `GIT_AUTHOR_EMAIL` 或 Repo 有效 `user.email`；附加別名用重複的 `--self-email`。Git 的 `.mailmap`、`mailmap.file` 與 `mailmap.blob` 會套用於本人與歷史作者；只比 email，不以姓名推定同一人。
 - `--issue` 是 Commit 草稿需包含的引用，可重複。MR 已有 Commit 各自至少一個有效引用，不強制全部使用同一卡號。Issue 是否存在及是否對應本次任務需由開發者確認。
 - `--output-dir` 必須是尚未存在的目錄。省略時在系統暫存目錄建立唯一目錄；限制檔案寫入的環境建議明確提供工作區內的目錄。
 
 stdout 是 JSON，指向三個本機檔案：
 
-- `snapshot.json`：`commit-reviewer-facts/v1`。含 snapshot_id、mode、repo、目前分支、完整 SHA、index 摘要、checks、gaps、notices、files、commits、manual_items、self_emails 與 patch checksum。
+- `snapshot.json`：`commit-reviewer-facts/v2`。含 snapshot_id、mode、repo、目前分支、完整 SHA、index 摘要、checks、gaps、notices、files、commits、manual_items、self_emails、身分／作者對照來源摘要與 patch checksum。身分設定在擷取期間改變或無法讀取時記為缺口。
 - `changes.patch`：固定比較的完整 Git diff。Commit 使用已暫存內容；MR 使用唯一共同祖先至固定 HEAD。snapshot 與 patch 是唯讀證據。
 - `analysis.json`：agent 可編輯的摘要、Commit 草稿與人工確認。保存路徑以便續跑，不將原始 diff 或作者資料自動上傳。
 
@@ -61,7 +61,11 @@ python -X utf8 -B "<skill-dir>/scripts/commit_review.py" verify --snapshot "<sna
 python -X utf8 -B "<skill-dir>/scripts/commit_review.py" report --snapshot "<snapshot.json>" --analysis "<analysis.json>"
 ~~~
 
-verify 純重查：HEAD、目前分支、Commit 模式暫存區及 MR 遠端目標 hash；不 Fetch。版本一致 exit 0，已變動或無法確認 exit 3，檔案／格式錯誤 exit 2。MR 需要遠端可連線，無法確認時不沿用過去結果。
+verify 純重查：HEAD、目前分支、Commit 模式暫存區、MR 遠端目標 hash、本人 email 與作者對照來源；不 Fetch。版本一致 exit 0，已變動或無法確認 exit 3，檔案／格式錯誤 exit 2。MR 需要遠端可連線，無法確認時不沿用過去結果。明示別名有變更時必須重新 inspect。
+
+續跑時先向開發者確認快照記錄的明示別名仍適用。`verify`／`report` 可重複傳入目前的 `--self-email <email>`，或用 `--no-self-email` 明確表示目前沒有別名；與快照不同時不會通過。未提供這些參數時只能重查快照記錄的別名，無法推知使用者後來改變的意圖。明確設定的 `mailmap.file` 若不存在，視為資料缺口。
+
+舊版 `commit-reviewer-facts/v1` 沒有可驗證的身分來源紀錄：仍可讀取並產生保留缺口的報告，但 verify／report 不會回報通過。重新 inspect 並重新核對人工項目，不能把舊版確認直接移植到新快照。
 
 report 驗證 snapshot／patch checksum 與 analysis.snapshot_id，重查版本，再依固定事實填報告。預設檔名為 `review-reports/commit-review-<Taipei timestamp>-<snapshot ID prefix>.md`。`--output` 可指定同一目錄下尚未存在的 `.md`，不覆寫既有檔案。
 

@@ -20,13 +20,26 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "commit-reviewer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import commit_review as cli
-from git_evidence import Git, inspect, issues, verify
+from git_evidence import Git, GitError, digest, inspect, issues, mailmap_file_digest, verify
 
 
 SELF = {"GIT_AUTHOR_NAME": "Developer", "GIT_AUTHOR_EMAIL": "dev@example.com",
         "GIT_COMMITTER_NAME": "Developer", "GIT_COMMITTER_EMAIL": "dev@example.com"}
 OTHER = {"GIT_AUTHOR_NAME": "Other", "GIT_AUTHOR_EMAIL": "other@example.com",
          "GIT_COMMITTER_NAME": "Other", "GIT_COMMITTER_EMAIL": "other@example.com"}
+
+
+class IdentityEvidenceTests(unittest.TestCase):
+    def test_disappearing_mailmap_is_not_treated_as_absent(self):
+        class VanishingPath:
+            def lstat(self):
+                return object()
+
+            def stat(self):
+                raise FileNotFoundError()
+
+        with self.assertRaises(GitError):
+            mailmap_file_digest(VanishingPath())
 
 
 def git(repo, *args, identity=None):
@@ -141,6 +154,17 @@ class Repositories(unittest.TestCase):
         self.assertIn("#123", report)
         self.assertEqual(self.work / "review-reports", Path(result["report"]).parent)
 
+    def test_non_ascii_and_underscore_remote_names_work(self):
+        commit_file(self.work)
+        for remote in ("_upstream", "上游"):
+            with self.subTest(remote=remote):
+                git(self.work, "remote", "add", remote, str(self.remote))
+                facts, _ = self.facts(remote=remote, target="main")
+                self.assertEqual(remote, facts["remote"])
+                self.assertFalse(facts["gaps"])
+                self.assertTrue(verify(facts)["current"])
+                git(self.work, "remote", "remove", remote)
+
     def test_behind_latest_target_fails(self):
         commit_file(self.work)
         tip = self.advance_main()
@@ -193,6 +217,116 @@ class Repositories(unittest.TestCase):
         commit_file(self.work, "second.txt", identity=alias2)
         facts, _ = self.facts(self_emails=["second@example.com"])
         self.assertFalse(facts["manual_items"])
+
+    def test_mailmap_change_cannot_produce_a_ready_old_report(self):
+        mailmap = self.work / ".mailmap"
+        mailmap.write_text("Developer <dev@example.com> Other <other@example.com>\n", encoding="utf-8")
+        (self.work / "shared.txt").write_text("changed\nbeta\ngamma\n", encoding="utf-8")
+        git(self.work, "add", "shared.txt")
+        facts, diff = self.facts("commit", requested_issues=["#123"])
+        self.assertFalse(facts["manual_items"])
+        folder, _ = self.save(facts, diff)
+        self.assertTrue(cli.publish(folder / "snapshot.json")["ready"])
+
+        mailmap.unlink()
+        self.assertFalse(verify(facts)["current"])
+        report = cli.publish(folder / "snapshot.json")
+        self.assertFalse(report["ready"])
+        self.assertEqual("unknown", report["status"])
+        fresh, _ = self.facts("commit", requested_issues=["#123"])
+        self.assertTrue(fresh["manual_items"])
+        command = subprocess.run([sys.executable, "-X", "utf8", "-B", str(SCRIPTS / "commit_review.py"),
+                                  "verify", "--snapshot", str(folder / "snapshot.json")],
+                                 capture_output=True, timeout=120)
+        self.assertEqual(3, command.returncode, command.stderr)
+
+    def test_external_mailmap_and_author_identity_changes_invalidate_evidence(self):
+        external = self.root / "external mailmap"
+        external.write_text("Developer <dev@example.com> Alias <alias@example.com>\n", encoding="utf-8")
+        git(self.work, "config", "mailmap.file", str(external))
+        (self.work / "new.txt").write_text("new\n", encoding="utf-8")
+        git(self.work, "add", "new.txt")
+        facts, _ = self.facts("commit")
+        self.assertTrue(verify(facts)["current"])
+        external.write_text("Developer <dev@example.com> Alias <different@example.com>\n", encoding="utf-8")
+        self.assertFalse(verify(facts)["current"])
+
+        fresh, _ = self.facts("commit")
+        with patch.dict(os.environ, {"GIT_AUTHOR_EMAIL": "different@example.com"}):
+            self.assertFalse(verify(fresh)["current"])
+
+    def test_missing_configured_mailmap_is_an_explicit_gap(self):
+        (self.work / "new.txt").write_text("new\n", encoding="utf-8")
+        git(self.work, "add", "new.txt")
+        for value in (str(self.root / "missing-mailmap"), ""):
+            with self.subTest(value=value):
+                git(self.work, "config", "mailmap.file", value)
+                facts, diff = self.facts("commit", requested_issues=["#123"])
+                self.assertTrue(any("mailmap.file" in item for item in facts["gaps"]))
+                self.assertFalse(verify(facts)["current"])
+                folder, _ = self.save(facts, diff, name="missing" if value else "empty")
+                self.assertFalse(cli.publish(folder / "snapshot.json")["ready"])
+
+    def test_cli_rejects_changed_or_removed_explicit_aliases(self):
+        (self.work / "shared.txt").write_text("changed\nbeta\ngamma\n", encoding="utf-8")
+        git(self.work, "add", "shared.txt")
+        facts, diff = self.facts("commit", self_emails=["other@example.com"], requested_issues=["#123"])
+        self.assertFalse(facts["manual_items"])
+        folder, _ = self.save(facts, diff)
+        self.assertTrue(cli.publish(folder / "snapshot.json")["ready"])
+        for aliases in (("--self-email", "different@example.com"), ("--no-self-email",)):
+            for operation in ("verify", "report"):
+                with self.subTest(operation=operation, aliases=aliases):
+                    result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(SCRIPTS / "commit_review.py"),
+                        operation, "--snapshot", str(folder / "snapshot.json"), *aliases], capture_output=True, timeout=120)
+                    self.assertEqual(3, result.returncode, result.stderr)
+        matching = subprocess.run([sys.executable, "-X", "utf8", "-B", str(SCRIPTS / "commit_review.py"),
+            "verify", "--snapshot", str(folder / "snapshot.json"), "--self-email", "other@example.com"], capture_output=True, timeout=120)
+        self.assertEqual(0, matching.returncode, matching.stderr)
+
+    def test_mailmap_blob_ref_change_invalidates_evidence_without_moving_head(self):
+        commit_file(self.work, "author-map.txt", "Developer <dev@example.com> Other <other@example.com>\n")
+        commit_file(self.work, "author-map.txt", "Developer <dev@example.com> Alias <alias@example.com>\n")
+        git(self.work, "update-ref", "refs/heads/mailmap-source", "HEAD~1")
+        git(self.work, "config", "mailmap.blob", "refs/heads/mailmap-source:author-map.txt")
+        (self.work / "shared.txt").write_text("changed\nbeta\ngamma\n", encoding="utf-8")
+        git(self.work, "add", "shared.txt")
+        facts, _ = self.facts("commit")
+        self.assertTrue(verify(facts)["current"])
+        git(self.work, "update-ref", "refs/heads/mailmap-source", "HEAD")
+        self.assertEqual(facts["head_sha"], git(self.work, "rev-parse", "HEAD"))
+        self.assertFalse(verify(facts)["current"])
+
+    def test_identity_change_during_inspect_is_an_explicit_gap(self):
+        (self.work / "shared.txt").write_text("changed\nbeta\ngamma\n", encoding="utf-8")
+        git(self.work, "add", "shared.txt")
+        original_diff = Git.diff
+
+        def change_mailmap(git_process, *args, **kwargs):
+            if "--raw" in args:
+                (self.work / ".mailmap").write_text(
+                    "Developer <dev@example.com> Other <other@example.com>\n", encoding="utf-8")
+            return original_diff(git_process, *args, **kwargs)
+
+        with patch.object(Git, "diff", change_mailmap):
+            facts, diff = self.facts("commit", requested_issues=["#123"])
+        self.assertIsNone(facts["identity_evidence"])
+        self.assertTrue(any("身分" in item for item in facts["gaps"]))
+        folder, _ = self.save(facts, diff)
+        self.assertFalse(cli.publish(folder / "snapshot.json")["ready"])
+
+    def test_legacy_snapshot_without_identity_evidence_cannot_be_ready(self):
+        (self.work / "new.txt").write_text("new\n", encoding="utf-8")
+        git(self.work, "add", "new.txt")
+        facts, diff = self.facts("commit", requested_issues=["#123"])
+        facts["schema"] = "commit-reviewer-facts/v1"
+        facts.pop("identity_evidence", None)
+        facts["snapshot_id"] = digest({key: value for key, value in facts.items() if key != "snapshot_id"})
+        folder, _ = self.save(facts, diff)
+        self.assertFalse(verify(facts)["current"])
+        report = cli.publish(folder / "snapshot.json")
+        self.assertFalse(report["ready"])
+        self.assertEqual("unknown", report["status"])
 
     def test_modified_and_deleted_lines_use_left_side_author(self):
         commit_file(self.work, "shared.txt", "ALPHA\ngamma\n")

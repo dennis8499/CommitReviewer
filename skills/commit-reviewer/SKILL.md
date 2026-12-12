@@ -54,7 +54,9 @@ Write-Output "report_exit=$reportExit"
 
 一次性 `powershell -Command` 或 `pwsh -Command` 的最後一行用 `exit $reportExit`，讓呼叫端收到原生結束碼。發布後用 UTF-8 回讀收據指向的 Markdown，核對摘要、完整 SHA、人工待確認事項與繁中內容。要補正文，更新分析並重產報告。
 
-發布前重查 HEAD、分支及對應模式的暫存區或遠端目標 SHA。版本變動時交付需重新檢查的結果。`inspect` exit 0 表示已存證，報告結論以 `report` 為準。
+發布前重查 HEAD、分支、身分與作者對照來源，以及對應模式的暫存區或遠端目標 SHA。版本或身分變動時交付需重新檢查的結果。舊版 v1 快照缺少身分證據，須重新 inspect 並重新確認人工項目。`inspect` exit 0 表示已存證，報告結論以 `report` 為準。
+
+續跑前向開發者確認快照內明示的本人別名仍適用；以重複 `--self-email` 或 `--no-self-email` 將目前別名傳給 verify 與 report。若不同，保留原證據並重新 inspect。
 
 | report 結束碼 | 交付 |
 | --- | --- |

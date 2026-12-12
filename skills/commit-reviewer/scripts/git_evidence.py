@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -111,6 +112,84 @@ class Git:
         if sha != self.remote_tip(remote, target):
             raise GitError("Fetch 後遠端目標已變動；請重新檢查。")
         return sha
+
+
+def config_value(git, key, *, path=False):
+    args = ["config", "--null"] + (["--path"] if path else []) + ["--get", key]
+    result = git.run(*args, allowed=(0, 1))
+    if result.returncode:
+        return None
+    if not result.stdout.endswith(b"\0"):
+        raise GitError("無法完整讀取 Git 身分設定。")
+    try:
+        return result.stdout[:-1].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GitError("Git 身分設定不是可完整解碼的 UTF-8。") from exc
+
+
+def mailmap_file_digest(path, *, no_follow=False):
+    """Hash the source Git would read; an unavailable source is not proof of freshness."""
+    found = False
+    try:
+        entry = path.lstat()
+        found = True
+        if no_follow and stat.S_ISLNK(entry.st_mode):
+            raise GitError("Repo 的 .mailmap 為連結，無法確認作者對照。")
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise GitError("作者對照來源不是一般檔案。")
+        with path.open("rb") as source:
+            opened = os.fstat(source.fileno())
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                raise GitError("讀取期間作者對照來源已變動。")
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: source.read(64 * 1024), b""):
+                sha.update(chunk)
+            after = os.fstat(source.fileno())
+        latest = path.stat()
+        before_key = (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
+        if before_key != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) or \
+                before_key != (latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns):
+            raise GitError("讀取期間作者對照來源已變動。")
+        return sha.hexdigest()
+    except FileNotFoundError:
+        if found:
+            raise GitError("讀取期間作者對照來源已變動。")
+        return None
+    except OSError as exc:
+        raise GitError("無法讀取作者對照來源。") from exc
+
+
+def identity_evidence(git, aliases):
+    """Record the inputs used by check-mailmap without recording mailmap contents."""
+    if not isinstance(aliases, (list, tuple)) or any(not isinstance(item, str) for item in aliases):
+        raise GitError("本人 email 別名紀錄無效。")
+    configured_email = git.text("config", "--get", "user.email", allowed=(0, 1)).strip()
+    external = config_value(git, "mailmap.file", path=True)
+    blob = config_value(git, "mailmap.blob")
+    external_hash = None
+    if external is not None:
+        if not external:
+            raise GitError("已設定空白 mailmap.file；請確認作者對照來源後重新 inspect。")
+        external_path = Path(external)
+        if not external_path.is_absolute():
+            external_path = git.root / external_path
+        external_hash = mailmap_file_digest(external_path)
+        if external_hash is None:
+            raise GitError("已設定 mailmap.file，但找不到作者對照檔；請確認後重新 inspect。")
+    blob_oid = None
+    if blob is not None:
+        result = git.run("rev-parse", "--verify", "--end-of-options", blob, allowed=(0, 1, 128))
+        if result.returncode:
+            raise GitError("無法確認 mailmap.blob 指向的物件。")
+        blob_oid = result.stdout.decode("ascii").strip()
+        if not OID.fullmatch(blob_oid) or git.text("cat-file", "-t", blob_oid).strip() != "blob":
+            raise GitError("mailmap.blob 不是可讀取的 blob。")
+    return dict(schema="commit-reviewer-identity/v1", configured_email=configured_email,
+                author_email=os.environ.get("GIT_AUTHOR_EMAIL") or None, aliases=list(aliases),
+                root_mailmap=mailmap_file_digest(git.root / ".mailmap", no_follow=True),
+                mailmap_file=external, mailmap_file_sha256=external_hash,
+                mailmap_blob=blob, mailmap_blob_oid=blob_oid)
 
 
 class Identities:
@@ -268,12 +347,19 @@ def commits(git, facts, identities):
 
 def inspect(repo, mode, *, remote=None, target=None, self_emails=(), requested_issues=()):
     git = Git(repo)
-    facts = dict(schema="commit-reviewer-facts/v1", mode=mode, repo=str(git.root),
+    self_emails = tuple(self_emails)
+    facts = dict(schema="commit-reviewer-facts/v2", mode=mode, repo=str(git.root),
                  captured_at=now(), git_version=git.text("--version").strip(),
                  head_sha=git.head(), branch=git.branch(), index_digest=git.index_digest(),
                  remote=None, target_branch=None, default_branch=None, target_sha=None,
                  merge_base_sha=None, checks=[], gaps=[], notices=[], files=[], commits=[],
-                 manual_items=[], self_emails=[], requested_issues=list(requested_issues))
+                 manual_items=[], self_emails=[], requested_issues=list(requested_issues),
+                 identity_evidence=None)
+    identity_before = None
+    try:
+        identity_before = identity_evidence(git, self_emails)
+    except GitError as exc:
+        gap(facts, str(exc))
     identities = None
     try:
         identities = Identities(git, self_emails)
@@ -370,12 +456,20 @@ def inspect(repo, mode, *, remote=None, target=None, self_emails=(), requested_i
         gap(facts, "擷取期間 HEAD 或目前分支已變動；請重新檢查。")
     if mode == "commit" and git.index_digest() != facts["index_digest"]:
         gap(facts, "擷取期間暫存區已變動；請重新檢查。")
+    if identity_before is not None:
+        try:
+            if identity_evidence(git, self_emails) == identity_before:
+                facts["identity_evidence"] = identity_before
+            else:
+                gap(facts, "擷取期間本人身分或作者對照來源已變動；請重新檢查。")
+        except GitError as exc:
+            gap(facts, str(exc))
     facts["patch_sha256"] = hashlib.sha256(patch).hexdigest()
     facts["snapshot_id"] = digest(facts)
     return facts, patch
 
 
-def verify(facts):
+def verify(facts, self_emails=None):
     reasons = []
     try:
         git = Git(facts["repo"])
@@ -388,6 +482,17 @@ def verify(facts):
                 reasons.append("沒有成功同步並固定遠端目標版本。")
             elif git.remote_tip(facts["remote"], facts["target_branch"]) != facts["target_sha"]:
                 reasons.append("遠端目標已前進或改寫，請重新檢查。")
+        recorded = facts.get("identity_evidence")
+        if facts.get("schema") != "commit-reviewer-facts/v2" or not isinstance(recorded, dict) or \
+                recorded.get("schema") != "commit-reviewer-identity/v1":
+            reasons.append("快照缺少可驗證的本人身分與作者對照證據；請重新檢查。")
+        elif identity_evidence(git, recorded.get("aliases")) != recorded:
+            reasons.append("本人身分或作者對照來源已變動；請重新檢查。")
+        if self_emails is not None and isinstance(recorded, dict):
+            previous = recorded.get("aliases")
+            if not isinstance(previous, list) or any(not isinstance(item, str) for item in previous) or \
+                    sorted({item.casefold() for item in previous}) != sorted({item.casefold() for item in self_emails}):
+                reasons.append("目前明示的本人 email 別名與快照不同；請重新檢查。")
     except GitError as exc:
         reasons.append(str(exc))
     return dict(checked_at=now(), current=not reasons, reasons=reasons)

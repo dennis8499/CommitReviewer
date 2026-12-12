@@ -36,7 +36,7 @@ def read_json(path):
 def load_snapshot(path):
     path = Path(path).resolve()
     facts = read_json(path)
-    if facts.get("schema") != "commit-reviewer-facts/v1":
+    if facts.get("schema") not in ("commit-reviewer-facts/v1", "commit-reviewer-facts/v2"):
         raise ValueError("不支援的快照格式。")
     content = {k: v for k, v in facts.items() if k != "snapshot_id"}
     if facts.get("snapshot_id") != digest(content):
@@ -196,11 +196,11 @@ def render(facts, analysis, result):
         commits=commit_table, manual=manual_table, gaps=gaps, notices=notices, draft=draft)
 
 
-def publish(snapshot_path, analysis_path=None, output=None):
+def publish(snapshot_path, analysis_path=None, output=None, self_emails=None):
     facts = load_snapshot(snapshot_path)
     analysis_path = analysis_path or Path(snapshot_path).with_name("analysis.json")
     analysis = read_json(analysis_path)
-    fresh = verify(facts)
+    fresh = verify(facts, self_emails)
     result = evaluate(facts, analysis, fresh)
     content = render(facts, analysis, result)
     root = Path(facts["repo"]).resolve() / "review-reports"
@@ -235,6 +235,9 @@ def parser():
     for name in ("verify", "report"):
         command = commands.add_parser(name, help="重查固定版本" if name == "verify" else "重查版本並產生報告")
         command.add_argument("--snapshot", required=True)
+        aliases = command.add_mutually_exclusive_group()
+        aliases.add_argument("--self-email", action="append", default=None, help="目前明示的本人別名；可重複指定")
+        aliases.add_argument("--no-self-email", action="store_true", help="目前沒有明示的本人別名")
         if name == "report":
             command.add_argument("--analysis")
             command.add_argument("--output")
@@ -247,10 +250,10 @@ def main(argv=None):
         if args.command == "inspect":
             result, code = capture(args), 0
         elif args.command == "verify":
-            result = verify(load_snapshot(args.snapshot))
+            result = verify(load_snapshot(args.snapshot), [] if args.no_self_email else args.self_email)
             code = 0 if result["current"] else 3
         else:
-            result = publish(args.snapshot, args.analysis, args.output)
+            result = publish(args.snapshot, args.analysis, args.output, [] if args.no_self_email else args.self_email)
             code = 0 if result["ready"] else 3
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return code
