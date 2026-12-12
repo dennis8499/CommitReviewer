@@ -1,0 +1,9 @@
+{
+  "candidate": "87f169abf075054c25aa58aae7042f3c240d6fb6",
+  "dependencies": {},
+  "previousTag": "v0.1.1",
+  "repository": "CommitReviewer",
+  "runId": "20261212T090759Z-35a1e9af",
+  "schema": "workspace-release/v1",
+  "targetVersion": "0.2.0"
+}
