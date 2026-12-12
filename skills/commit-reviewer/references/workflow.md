@@ -13,6 +13,7 @@ python -X utf8 -B <skill-dir>/scripts/commit_review.py inspect
 ~~~
 
 - 一次一個 Repo／模式。`--target` 例如 `main`、`master`、`release/1.0`，不是本機 ref 或 `origin/main`。
+- 檢查以選定 Repo 的歷史為準，忽略啟動程序繼承的其他 Repo、索引、物件目錄及淺層／graft 覆寫；Repo 本身為 shallow 時仍保留缺口。
 - MR 模式只有一個遠端時自動選定；多個／沒有遠端時記錄缺口，補齊後另建快照。沒有 target 時向所選遠端查詢預設分支。Commit 模式完全不連網，remote／target 不適用。
 - MR 只 Fetch `refs/heads/<target>` 至對應遠端追蹤 ref，停用 tag、submodule、額外 ref mapping、FETCH_HEAD 寫入與自動維護。Fetch 後再查遠端 tip；失敗不能套用既有 tracking ref。
 - 本人 email 來自 `GIT_AUTHOR_EMAIL` 或 Repo 有效 `user.email`；附加別名用重複的 `--self-email`。Git 的 `.mailmap`、`mailmap.file` 與 `mailmap.blob` 會套用於本人與歷史作者；只比 email，不以姓名推定同一人。

@@ -154,6 +154,20 @@ class Repositories(unittest.TestCase):
         self.assertIn("#123", report)
         self.assertEqual(self.work / "review-reports", Path(result["report"]).parent)
 
+    def test_inherited_shallow_and_graft_files_do_not_change_review_history(self):
+        head = commit_file(self.work)
+        expected_count = git(self.work, "rev-list", "--count", "HEAD")
+        shallow, graft = self.root / "inherited-shallow", self.root / "inherited-grafts"
+        shallow.write_text(head + "\n", encoding="ascii")
+        graft.write_text(head + "\n", encoding="ascii")
+        with patch.dict(os.environ, {"GIT_SHALLOW_FILE": str(shallow), "GIT_GRAFT_FILE": str(graft)}):
+            selected = Git(self.work)
+            self.assertEqual("false", selected.text("rev-parse", "--is-shallow-repository").strip())
+            self.assertEqual(expected_count, selected.text("rev-list", "--count", "HEAD").strip())
+            facts, _ = self.facts()
+            self.assertFalse(facts["gaps"], facts["gaps"])
+            self.assertEqual([head], [commit["sha"] for commit in facts["commits"]])
+
     def test_non_ascii_and_underscore_remote_names_work(self):
         commit_file(self.work)
         for remote in ("_upstream", "上游"):

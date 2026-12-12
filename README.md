@@ -60,7 +60,7 @@ python -X utf8 -B .\skills\commit-reviewer\scripts\commit_review.py report --sna
 
 詳見 [CLI 與人工確認](skills/commit-reviewer/references/workflow.md)。CLI 不會自行寫出功能摘要；直接執行 inspect 不代表已完成 agent 的內容核對。report 的 exit 3 代表報告已保存，仍有不符合、缺口或待確認項目。
 
-報告發布前重查 HEAD、目前分支、暫存區或遠端目標，以及本人 email 與 Git 的作者對照來源。人工確認綁定快照；版本或身分來源改變就重檢。舊版 v1 快照缺少身分來源證據，需重新 inspect 和核對人工項目。手動勾選報告不會更新程式判斷，需編輯同一 analysis 的確認紀錄後重新產生。
+報告發布前重查 HEAD、目前分支、暫存區或遠端目標，以及本人 email 與 Git 的作者對照來源。檢查忽略繼承的其他 Repo、索引、物件目錄及淺層／graft 覆寫；Repo 本身的 shallow 歷史仍列為缺口。人工確認綁定快照；版本或身分來源改變就重檢。舊版 v1 快照缺少身分來源證據，需重新 inspect 和核對人工項目。手動勾選報告不會更新程式判斷，需編輯同一 analysis 的確認紀錄後重新產生。
 
 ## 驗證與打包
 
